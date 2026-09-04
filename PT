@@ -1,0 +1,1720 @@
+# ============================================================
+# SIMULACIÓN POTENCIAL TRANSFERIDO — VERSIÓN 3.2
+# ============================================================
+#
+# OBJETIVO
+# ------------------------------------------------------------
+# Simular dos señales EEG sintéticas (cerebro A y cerebro B)
+# y evaluar la detección de una respuesta de "potencial
+# transferido" bajo diferentes valores del parámetro de
+# acoplamiento K.
+#
+# IMPORTANTE
+# ------------------------------------------------------------
+# Esta simulación NO demuestra transferencia de información
+# entre cerebros.
+#
+# Se trata de un modelo computacional exploratorio que permite
+# estudiar cómo una respuesta simulada en el sistema A puede
+# producir, bajo determinadas reglas probabilísticas y un
+# parámetro de acoplamiento K, una respuesta simulada en el
+# sistema B.
+#
+# MÉTRICAS
+# ------------------------------------------------------------
+# 1. Z-score:
+#    Métrica principal para evaluar si la respuesta observada
+#    en B se diferencia de su actividad basal.
+#
+# 2. PLV (Phase Locking Value):
+#    Métrica secundaria para evaluar consistencia de la
+#    diferencia de fase entre A y B.
+#
+# 3. Correlación de Pearson:
+#    Métrica secundaria de asociación lineal entre ambas
+#    señales.
+#
+# El modelo utiliza:
+#
+#     P(evento) = 0.1 + 0.8K
+#
+# Esta relación es una REGLA DEL MODELO y no una ley física.
+#
+# ============================================================
+
+
+# ============================================================
+# 1. IMPORTAR LIBRERÍAS
+# ============================================================
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+from scipy.signal import butter, filtfilt, hilbert
+
+
+# ============================================================
+# 2. CONFIGURACIÓN GENERAL
+# ============================================================
+
+SEED = 42
+
+np.random.seed(SEED)
+
+
+# ------------------------------------------------------------
+# Parámetros de la señal
+# ------------------------------------------------------------
+
+fs = 200                 # Frecuencia de muestreo [Hz]
+duracion = 10            # Duración de la simulación [s]
+freq_eeg = 10             # Frecuencia dominante [Hz]
+
+
+# ------------------------------------------------------------
+# Parámetros del estímulo
+# ------------------------------------------------------------
+
+stim_inicio = 4.0        # Inicio del estímulo [s]
+stim_fin = 4.5           # Fin del estímulo [s]
+
+stim_intensidad = 5.0    # Intensidad del estímulo
+
+
+# ------------------------------------------------------------
+# Parámetros estadísticos
+# ------------------------------------------------------------
+
+NUM_NULL = 200           # Número de ventanas nulas
+Z_THRESHOLD = 1.645      # Umbral unilateral aproximado al 95 %
+
+
+# ------------------------------------------------------------
+# Parámetros del barrido de K
+# ------------------------------------------------------------
+
+K_values = np.linspace(
+    0,
+    1,
+    15
+)
+
+N_REPS = 50
+
+
+# ============================================================
+# 3. VECTOR DE TIEMPO
+# ============================================================
+
+t = np.arange(
+    0,
+    duracion,
+    1 / fs
+)
+
+
+# ============================================================
+# 4. GENERADOR DE EEG SINTÉTICO
+# ============================================================
+
+def generar_eeg(freq, noise, t_array, fase=None):
+
+    """
+    Genera una señal EEG sintética compuesta por:
+
+        señal = oscilación sinusoidal + ruido gaussiano
+
+    Parámetros
+    ----------
+    freq : float
+        Frecuencia dominante en Hz.
+
+    noise : float
+        Amplitud del ruido.
+
+    t_array : array
+        Vector temporal.
+
+    fase : float o None
+        Fase inicial de la señal.
+
+    Retorna
+    -------
+    array
+        Señal EEG sintética.
+    """
+
+    # --------------------------------------------------------
+    # Generar fase aleatoria si no se proporciona
+    # --------------------------------------------------------
+
+    if fase is None:
+
+        fase = np.random.uniform(
+            0,
+            2 * np.pi
+        )
+
+
+    # --------------------------------------------------------
+    # Oscilación principal
+    # --------------------------------------------------------
+
+    senal = np.sin(
+        2 * np.pi * freq * t_array + fase
+    )
+
+
+    # --------------------------------------------------------
+    # Ruido gaussiano
+    # --------------------------------------------------------
+
+    ruido = (
+        noise *
+        np.random.randn(
+            len(t_array)
+        )
+    )
+
+
+    # --------------------------------------------------------
+    # Señal final
+    # --------------------------------------------------------
+
+    return senal + ruido
+
+
+# ============================================================
+# 5. FILTRO PASA-BANDA
+# ============================================================
+
+def filtrar_banda(
+    senal,
+    fs,
+    lowcut=8,
+    highcut=12,
+    orden=4
+):
+
+    """
+    Aplica un filtro Butterworth pasa-banda.
+
+    Banda utilizada:
+        8–12 Hz
+
+    Esta banda contiene la frecuencia alfa utilizada en
+    la simulación.
+    """
+
+    nyquist = fs / 2
+
+    low = lowcut / nyquist
+    high = highcut / nyquist
+
+
+    b, a = butter(
+        orden,
+        [low, high],
+        btype="band"
+    )
+
+
+    return filtfilt(
+        b,
+        a,
+        senal
+    )
+
+
+# ============================================================
+# 6. CALCULAR PLV
+# ============================================================
+
+def calcular_plv(
+    senal_a,
+    senal_b,
+    fs
+):
+
+    """
+    Calcula el Phase Locking Value (PLV).
+
+    El PLV mide la consistencia de la diferencia de fase
+    entre dos señales.
+
+    PLV ≈ 1:
+        Diferencia de fase altamente consistente.
+
+    PLV ≈ 0:
+        Baja consistencia de fase.
+
+    En este modelo se utiliza como métrica secundaria.
+    """
+
+    # --------------------------------------------------------
+    # Filtrar señales
+    # --------------------------------------------------------
+
+    a_filtrada = filtrar_banda(
+        senal_a,
+        fs
+    )
+
+    b_filtrada = filtrar_banda(
+        senal_b,
+        fs
+    )
+
+
+    # --------------------------------------------------------
+    # Transformada de Hilbert
+    # --------------------------------------------------------
+
+    analytic_a = hilbert(
+        a_filtrada
+    )
+
+    analytic_b = hilbert(
+        b_filtrada
+    )
+
+
+    # --------------------------------------------------------
+    # Fases instantáneas
+    # --------------------------------------------------------
+
+    fase_a = np.angle(
+        analytic_a
+    )
+
+    fase_b = np.angle(
+        analytic_b
+    )
+
+
+    # --------------------------------------------------------
+    # Diferencia de fase
+    # --------------------------------------------------------
+
+    diferencia_fase = (
+        fase_a -
+        fase_b
+    )
+
+
+    # --------------------------------------------------------
+    # PLV
+    # --------------------------------------------------------
+
+    plv = np.abs(
+        np.mean(
+            np.exp(
+                1j *
+                diferencia_fase
+            )
+        )
+    )
+
+
+    return plv
+
+
+# ============================================================
+# 7. CORRELACIÓN DE PEARSON
+# ============================================================
+
+def calcular_correlacion(
+    senal_a,
+    senal_b
+):
+
+    """
+    Calcula la correlación de Pearson entre ambas señales.
+    """
+
+    return np.corrcoef(
+        senal_a,
+        senal_b
+    )[0, 1]
+
+
+# ============================================================
+# 8. OBTENER VENTANA DE RESPUESTA
+# ============================================================
+
+def obtener_indices_respuesta(
+    stim_inicio,
+    stim_fin,
+    delay_ms,
+    fs,
+    longitud_total
+):
+
+    """
+    Calcula los índices correspondientes a la ventana donde
+    se espera la respuesta en B.
+
+    La ventana de respuesta se desplaza por el retraso
+    temporal (delay).
+    """
+
+    # --------------------------------------------------------
+    # Convertir estímulo a muestras
+    # --------------------------------------------------------
+
+    inicio_estimulo = int(
+        round(
+            stim_inicio *
+            fs
+        )
+    )
+
+    fin_estimulo = int(
+        round(
+            stim_fin *
+            fs
+        )
+    )
+
+
+    # --------------------------------------------------------
+    # Convertir delay a muestras
+    # --------------------------------------------------------
+
+    delay_samples = int(
+        round(
+            delay_ms *
+            fs /
+            1000
+        )
+    )
+
+
+    # --------------------------------------------------------
+    # Desplazar ventana
+    # --------------------------------------------------------
+
+    inicio_respuesta = (
+        inicio_estimulo +
+        delay_samples
+    )
+
+    fin_respuesta = (
+        fin_estimulo +
+        delay_samples
+    )
+
+
+    # --------------------------------------------------------
+    # Verificar límites
+    # --------------------------------------------------------
+
+    if (
+        inicio_respuesta < 0 or
+        fin_respuesta > longitud_total
+    ):
+
+        return None
+
+
+    return (
+        inicio_respuesta,
+        fin_respuesta
+    )
+
+
+# ============================================================
+# 9. CALCULAR Z-SCORE
+# ============================================================
+
+def calcular_zscore(
+    senal_b,
+    inicio_respuesta,
+    fin_respuesta,
+    fs,
+    num_null=200
+):
+
+    """
+    Calcula el z-score de la respuesta observada.
+
+    La respuesta se compara con ventanas basales nulas de
+    exactamente la misma duración.
+
+    IMPORTANTE:
+    Las ventanas nulas son CONTIGUAS y se seleccionan
+    exclusivamente fuera de la región del estímulo/respuesta.
+
+    Esto evita el problema metodológico de construir ventanas
+    artificiales concatenando segmentos separados.
+    """
+
+    # --------------------------------------------------------
+    # Longitud de la ventana de respuesta
+    # --------------------------------------------------------
+
+    longitud_ventana = (
+        fin_respuesta -
+        inicio_respuesta
+    )
+
+
+    # --------------------------------------------------------
+    # Respuesta observada
+    # --------------------------------------------------------
+
+    ventana_respuesta = senal_b[
+        inicio_respuesta:
+        fin_respuesta
+    ]
+
+
+    respuesta = np.mean(
+        np.abs(
+            ventana_respuesta
+        )
+    )
+
+
+    # ========================================================
+    # CONSTRUCCIÓN DE VENTANAS NULAS
+    # ========================================================
+
+    posibles_inicios = []
+
+
+    # --------------------------------------------------------
+    # Región basal antes del estímulo
+    # --------------------------------------------------------
+
+    for inicio in range(
+        0,
+        inicio_respuesta -
+        longitud_ventana +
+        1
+    ):
+
+        posibles_inicios.append(
+            inicio
+        )
+
+
+    # --------------------------------------------------------
+    # Región posterior a la respuesta
+    # --------------------------------------------------------
+
+    for inicio in range(
+        fin_respuesta,
+        len(senal_b) -
+        longitud_ventana +
+        1
+    ):
+
+        posibles_inicios.append(
+            inicio
+        )
+
+
+    posibles_inicios = np.array(
+        posibles_inicios
+    )
+
+
+    # --------------------------------------------------------
+    # Comprobar disponibilidad
+    # --------------------------------------------------------
+
+    if len(posibles_inicios) == 0:
+
+        return (
+            0.0,
+            respuesta,
+            np.nan,
+            np.nan
+        )
+
+
+    # --------------------------------------------------------
+    # Seleccionar ventanas nulas
+    # --------------------------------------------------------
+
+    cantidad = min(
+        num_null,
+        len(posibles_inicios)
+    )
+
+
+    inicios_null = np.random.choice(
+        posibles_inicios,
+        size=cantidad,
+        replace=False
+    )
+
+
+    # --------------------------------------------------------
+    # Calcular distribución nula
+    # --------------------------------------------------------
+
+    null_values = []
+
+
+    for inicio_null in inicios_null:
+
+        fin_null = (
+            inicio_null +
+            longitud_ventana
+        )
+
+
+        ventana_null = senal_b[
+            inicio_null:
+            fin_null
+        ]
+
+
+        valor_null = np.mean(
+            np.abs(
+                ventana_null
+            )
+        )
+
+
+        null_values.append(
+            valor_null
+        )
+
+
+    null_values = np.array(
+        null_values
+    )
+
+
+    # --------------------------------------------------------
+    # Estadísticos de la distribución nula
+    # --------------------------------------------------------
+
+    media_null = np.mean(
+        null_values
+    )
+
+    std_null = np.std(
+        null_values,
+        ddof=1
+    )
+
+
+    # --------------------------------------------------------
+    # Calcular z-score
+    # --------------------------------------------------------
+
+    if (
+        not np.isfinite(std_null)
+        or
+        std_null == 0
+    ):
+
+        z = 0.0
+
+    else:
+
+        z = (
+            respuesta -
+            media_null
+        ) / std_null
+
+
+    return (
+        z,
+        respuesta,
+        media_null,
+        std_null
+    )
+
+
+# ============================================================
+# 10. SIMULAR UNA PRUEBA
+# ============================================================
+
+def simular_trial(K):
+
+    """
+    Ejecuta una simulación completa para un valor de K.
+
+    Retorna un diccionario con los resultados y las señales.
+    """
+
+    # ========================================================
+    # 10.1 GENERAR NIVEL DE RUIDO
+    # ========================================================
+
+    noise_level = np.random.uniform(
+        0.3,
+        1.0
+    )
+
+
+    # ========================================================
+    # 10.2 GENERAR FASES INDEPENDIENTES
+    # ========================================================
+
+    fase_A = np.random.uniform(
+        0,
+        2 * np.pi
+    )
+
+    fase_B = np.random.uniform(
+        0,
+        2 * np.pi
+    )
+
+
+    # ========================================================
+    # 10.3 GENERAR EEG
+    # ========================================================
+
+    brain_A = generar_eeg(
+        freq_eeg,
+        noise_level,
+        t,
+        fase_A
+    )
+
+    brain_B = generar_eeg(
+        freq_eeg,
+        noise_level,
+        t,
+        fase_B
+    )
+
+
+    # ========================================================
+    # 10.4 CREAR ESTÍMULO
+    # ========================================================
+
+    estimulo = np.zeros_like(
+        t
+    )
+
+
+    mascara_estimulo = (
+        (t >= stim_inicio) &
+        (t < stim_fin)
+    )
+
+
+    estimulo[
+        mascara_estimulo
+    ] = stim_intensidad
+
+
+    # ========================================================
+    # 10.5 APLICAR ESTÍMULO A A
+    # ========================================================
+
+    brain_A = (
+        brain_A +
+        estimulo
+    )
+
+
+    # ========================================================
+    # 10.6 PROBABILIDAD TEÓRICA
+    # ========================================================
+    #
+    # P(evento) = 0.1 + 0.8K
+    #
+    # K = 0    -> P = 0.10
+    # K = 0.5  -> P = 0.50
+    # K = 1    -> P = 0.90
+    #
+    # Esta relación pertenece al modelo computacional.
+    # No representa una ley física demostrada.
+    # ========================================================
+
+    probability = (
+        0.1 +
+        0.8 * K
+    )
+
+
+    # --------------------------------------------------------
+    # Limitar por seguridad numérica
+    # --------------------------------------------------------
+
+    probability = np.clip(
+        probability,
+        0,
+        1
+    )
+
+
+    # ========================================================
+    # 10.7 DETERMINAR EVENTO
+    # ========================================================
+
+    transferido = (
+        np.random.random() <
+        probability
+    )
+
+
+    # ========================================================
+    # 10.8 GENERAR DELAY
+    # ========================================================
+
+    delay_ms = np.random.randint(
+        5,
+        31
+    )
+
+
+    delay_samples = int(
+        round(
+            delay_ms *
+            fs /
+            1000
+        )
+    )
+
+
+    # ========================================================
+    # 10.9 GENERAR FUERZA DE TRANSFERENCIA
+    # ========================================================
+
+    fuerza_transferencia = (
+        np.random.uniform(
+            0.3,
+            0.7
+        )
+        *
+        K
+    )
+
+
+    # ========================================================
+    # 10.10 APLICAR EVENTO A B
+    # ========================================================
+
+    respuesta_aplicada = False
+
+
+    if transferido:
+
+        inicio_A = int(
+            round(
+                stim_inicio *
+                fs
+            )
+        )
+
+        fin_A = int(
+            round(
+                stim_fin *
+                fs
+            )
+        )
+
+
+        inicio_B = (
+            inicio_A +
+            delay_samples
+        )
+
+        fin_B = (
+            fin_A +
+            delay_samples
+        )
+
+
+        # ----------------------------------------------------
+        # Comprobar límites
+        # ----------------------------------------------------
+
+        if (
+            inicio_B >= 0 and
+            fin_B <= len(brain_B)
+        ):
+
+            respuesta_A = brain_A[
+                inicio_A:
+                fin_A
+            ]
+
+
+            respuesta_transferida = (
+                respuesta_A *
+                fuerza_transferencia
+            )
+
+
+            brain_B[
+                inicio_B:
+                fin_B
+            ] += respuesta_transferida
+
+
+            respuesta_aplicada = True
+
+
+    # ========================================================
+    # 10.11 DEFINIR VENTANA DE RESPUESTA
+    # ========================================================
+
+    indices_respuesta = obtener_indices_respuesta(
+        stim_inicio,
+        stim_fin,
+        delay_ms,
+        fs,
+        len(brain_B)
+    )
+
+
+    # ========================================================
+    # 10.12 CALCULAR Z-SCORE
+    # ========================================================
+
+    if indices_respuesta is not None:
+
+        (
+            inicio_respuesta,
+            fin_respuesta
+        ) = indices_respuesta
+
+
+        (
+            z,
+            respuesta,
+            media_null,
+            std_null
+        ) = calcular_zscore(
+            brain_B,
+            inicio_respuesta,
+            fin_respuesta,
+            fs,
+            NUM_NULL
+        )
+
+    else:
+
+        z = 0.0
+        respuesta = np.nan
+        media_null = np.nan
+        std_null = np.nan
+
+
+    # ========================================================
+    # 10.13 DETERMINAR DETECCIÓN
+    # ========================================================
+
+    detectado = (
+        z >=
+        Z_THRESHOLD
+    )
+
+
+    # ========================================================
+    # 10.14 CALCULAR PLV
+    # ========================================================
+
+    plv = calcular_plv(
+        brain_A,
+        brain_B,
+        fs
+    )
+
+
+    # ========================================================
+    # 10.15 CALCULAR CORRELACIÓN
+    # ========================================================
+
+    correlacion = calcular_correlacion(
+        brain_A,
+        brain_B
+    )
+
+
+    # ========================================================
+    # 10.16 RETORNAR RESULTADOS
+    # ========================================================
+
+    return {
+
+        "K":
+            K,
+
+        "noise":
+            noise_level,
+
+        "probabilidad_teorica":
+            probability,
+
+        "delay_ms":
+            delay_ms,
+
+        "fuerza_transferencia":
+            fuerza_transferencia,
+
+        "transferido":
+            transferido,
+
+        "respuesta_aplicada":
+            respuesta_aplicada,
+
+        "detectado":
+            detectado,
+
+        "z":
+            z,
+
+        "plv":
+            plv,
+
+        "correlacion":
+            correlacion,
+
+        "respuesta":
+            respuesta,
+
+        "media_null":
+            media_null,
+
+        "std_null":
+            std_null,
+
+        "t":
+            t.copy(),
+
+        "brain_A":
+            brain_A.copy(),
+
+        "brain_B":
+            brain_B.copy()
+    }
+
+
+# ============================================================
+# 11. SIMULACIÓN INDIVIDUAL
+# ============================================================
+
+print()
+print("=" * 78)
+print("SIMULACIÓN INDIVIDUAL — POTENCIAL TRANSFERIDO v3.2")
+print("=" * 78)
+
+
+K_demo = 0.80
+
+
+resultado_demo = simular_trial(
+    K_demo
+)
+
+
+print()
+print(f"{'PARÁMETRO':<32} {'RESULTADO':>20}")
+print("-" * 55)
+
+print(
+    f"{'Acoplamiento K':<32}"
+    f"{resultado_demo['K']:>20.2f}"
+)
+
+print(
+    f"{'Ruido EEG':<32}"
+    f"{resultado_demo['noise']:>20.3f}"
+)
+
+print(
+    f"{'Probabilidad teórica':<32}"
+    f"{resultado_demo['probabilidad_teorica']:>20.2f}"
+)
+
+print(
+    f"{'Delay':<32}"
+    f"{resultado_demo['delay_ms']:>17} ms"
+)
+
+print(
+    f"{'Fuerza de transferencia':<32}"
+    f"{resultado_demo['fuerza_transferencia']:>20.3f}"
+)
+
+print(
+    f"{'Evento transferido':<32}"
+    f"{'Sí' if resultado_demo['transferido'] else 'No':>20}"
+)
+
+print(
+    f"{'Evento aplicado a B':<32}"
+    f"{'Sí' if resultado_demo['respuesta_aplicada'] else 'No':>20}"
+)
+
+print(
+    f"{'Z-score':<32}"
+    f"{resultado_demo['z']:>20.2f}"
+)
+
+print(
+    f"{'Detección':<32}"
+    f"{'Sí' if resultado_demo['detectado'] else 'No':>20}"
+)
+
+print(
+    f"{'PLV':<32}"
+    f"{resultado_demo['plv']:>20.3f}"
+)
+
+print(
+    f"{'Correlación de Pearson':<32}"
+    f"{resultado_demo['correlacion']:>20.3f}"
+)
+
+print("=" * 78)
+
+
+# ============================================================
+# 12. GRÁFICA DE LA SIMULACIÓN INDIVIDUAL
+# ============================================================
+
+fig, ax = plt.subplots(
+    figsize=(14, 7)
+)
+
+
+ax.plot(
+    resultado_demo["t"],
+    resultado_demo["brain_A"],
+    label="Cerebro A",
+    linewidth=1.2
+)
+
+
+ax.plot(
+    resultado_demo["t"],
+    resultado_demo["brain_B"],
+    label="Cerebro B",
+    linewidth=1.2
+)
+
+
+# ------------------------------------------------------------
+# Ventana del estímulo
+# ------------------------------------------------------------
+
+ax.axvspan(
+    stim_inicio,
+    stim_fin,
+    alpha=0.2,
+    label="Estímulo aplicado a A"
+)
+
+
+# ------------------------------------------------------------
+# Ventana esperada de respuesta
+# ------------------------------------------------------------
+
+inicio_resp = (
+    stim_inicio +
+    resultado_demo["delay_ms"] /
+    1000
+)
+
+fin_resp = (
+    stim_fin +
+    resultado_demo["delay_ms"] /
+    1000
+)
+
+
+ax.axvspan(
+    inicio_resp,
+    fin_resp,
+    alpha=0.12,
+    label="Ventana de respuesta esperada en B"
+)
+
+
+# ------------------------------------------------------------
+# Líneas del estímulo
+# ------------------------------------------------------------
+
+ax.axvline(
+    stim_inicio,
+    linestyle="--",
+    alpha=0.5
+)
+
+ax.axvline(
+    stim_fin,
+    linestyle="--",
+    alpha=0.5
+)
+
+
+# ------------------------------------------------------------
+# Líneas de respuesta
+# ------------------------------------------------------------
+
+ax.axvline(
+    inicio_resp,
+    linestyle=":",
+    alpha=0.6
+)
+
+ax.axvline(
+    fin_resp,
+    linestyle=":",
+    alpha=0.6
+)
+
+
+# ------------------------------------------------------------
+# Etiquetas
+# ------------------------------------------------------------
+
+ax.set_title(
+    "Simulación del Potencial Transferido — K = "
+    f"{K_demo:.2f}"
+)
+
+ax.set_xlabel(
+    "Tiempo (s)"
+)
+
+ax.set_ylabel(
+    "Amplitud"
+)
+
+
+ax.legend()
+
+ax.grid(
+    alpha=0.3
+)
+
+
+plt.tight_layout()
+
+plt.show()
+
+
+# ============================================================
+# 13. BARRIDO DEL PARÁMETRO K
+# ============================================================
+
+print()
+print("=" * 78)
+print("BARRIDO DEL PARÁMETRO DE ACOPLAMIENTO K")
+print("=" * 78)
+
+
+# ============================================================
+# LISTAS DE RESULTADOS
+# ============================================================
+
+detection_rates = []
+
+event_rates = []
+
+mean_plvs = []
+
+mean_correlations = []
+
+mean_zscores = []
+
+std_zscores = []
+
+
+# ============================================================
+# 14. EJECUTAR BARRIDO
+# ============================================================
+
+for K in K_values:
+
+    detecciones = []
+
+    eventos = []
+
+    plvs = []
+
+    correlaciones = []
+
+    zscores = []
+
+
+    for _ in range(N_REPS):
+
+        resultado = simular_trial(
+            K
+        )
+
+
+        detecciones.append(
+            int(
+                resultado["detectado"]
+            )
+        )
+
+
+        eventos.append(
+            int(
+                resultado["transferido"]
+            )
+        )
+
+
+        plvs.append(
+            resultado["plv"]
+        )
+
+
+        correlaciones.append(
+            resultado["correlacion"]
+        )
+
+
+        zscores.append(
+            resultado["z"]
+        )
+
+
+    # --------------------------------------------------------
+    # Promedios
+    # --------------------------------------------------------
+
+    detection_rates.append(
+        np.mean(
+            detecciones
+        )
+    )
+
+
+    event_rates.append(
+        np.mean(
+            eventos
+        )
+    )
+
+
+    mean_plvs.append(
+        np.mean(
+            plvs
+        )
+    )
+
+
+    mean_correlations.append(
+        np.mean(
+            correlaciones
+        )
+    )
+
+
+    mean_zscores.append(
+        np.mean(
+            zscores
+        )
+    )
+
+
+    std_zscores.append(
+        np.std(
+            zscores,
+            ddof=1
+        )
+    )
+
+
+# ============================================================
+# 15. TABLA DE RESULTADOS
+# ============================================================
+
+print()
+
+print(
+    f"{'K':>6}"
+    f"{'P(teórica)':>14}"
+    f"{'Evento':>12}"
+    f"{'Detección':>14}"
+    f"{'PLV':>10}"
+    f"{'Corr.':>10}"
+    f"{'Z medio':>12}"
+)
+
+print("-" * 90)
+
+
+for i, K in enumerate(
+    K_values
+):
+
+    probability = (
+        0.1 +
+        0.8 * K
+    )
+
+
+    print(
+        f"{K:6.2f}"
+        f"{probability:14.2f}"
+        f"{event_rates[i]:12.2f}"
+        f"{detection_rates[i]:14.2f}"
+        f"{mean_plvs[i]:10.3f}"
+        f"{mean_correlations[i]:10.3f}"
+        f"{mean_zscores[i]:12.2f}"
+    )
+
+
+# ============================================================
+# 16. PRIMER K CON DETECCIÓN > 50 %
+# ============================================================
+
+K_threshold = None
+
+
+for i, rate in enumerate(
+    detection_rates
+):
+
+    if rate > 0.50:
+
+        K_threshold = K_values[i]
+
+        break
+
+
+print()
+print("-" * 78)
+
+
+if K_threshold is not None:
+
+    print(
+        "Primer valor probado de K con "
+        "tasa de detección > 50 %: "
+        f"{K_threshold:.2f}"
+    )
+
+else:
+
+    print(
+        "No se alcanzó una tasa de detección "
+        "superior al 50 %."
+    )
+
+
+# ============================================================
+# 17. GRÁFICA DE EVENTOS Y DETECCIÓN
+# ============================================================
+
+plt.figure(
+    figsize=(10, 6)
+)
+
+
+plt.plot(
+    K_values,
+    detection_rates,
+    marker="o",
+    linewidth=2,
+    label="Tasa de detección"
+)
+
+
+plt.plot(
+    K_values,
+    event_rates,
+    marker="s",
+    linewidth=2,
+    label="Tasa de eventos"
+)
+
+
+plt.axhline(
+    0.50,
+    linestyle="--",
+    alpha=0.7,
+    label="50 %"
+)
+
+
+plt.xlabel(
+    "Parámetro de acoplamiento K"
+)
+
+plt.ylabel(
+    "Proporción"
+)
+
+
+plt.title(
+    "Eventos y detección en función del acoplamiento K"
+)
+
+
+plt.ylim(
+    -0.05,
+    1.05
+)
+
+
+plt.grid(
+    alpha=0.3
+)
+
+
+plt.legend()
+
+plt.tight_layout()
+
+plt.show()
+
+
+# ============================================================
+# 18. GRÁFICA DE PLV
+# ============================================================
+
+plt.figure(
+    figsize=(10, 6)
+)
+
+
+plt.plot(
+    K_values,
+    mean_plvs,
+    marker="o",
+    linewidth=2
+)
+
+
+plt.xlabel(
+    "Parámetro de acoplamiento K"
+)
+
+plt.ylabel(
+    "PLV"
+)
+
+
+plt.title(
+    "Phase Locking Value en función de K"
+)
+
+
+plt.grid(
+    alpha=0.3
+)
+
+
+plt.tight_layout()
+
+plt.show()
+
+
+# ============================================================
+# 19. GRÁFICA DE CORRELACIÓN
+# ============================================================
+
+plt.figure(
+    figsize=(10, 6)
+)
+
+
+plt.plot(
+    K_values,
+    mean_correlations,
+    marker="o",
+    linewidth=2
+)
+
+
+plt.xlabel(
+    "Parámetro de acoplamiento K"
+)
+
+plt.ylabel(
+    "Correlación de Pearson"
+)
+
+
+plt.title(
+    "Correlación entre las señales en función de K"
+)
+
+
+plt.axhline(
+    0,
+    linestyle="--",
+    alpha=0.5
+)
+
+
+plt.grid(
+    alpha=0.3
+)
+
+
+plt.tight_layout()
+
+plt.show()
+
+
+# ============================================================
+# 20. GRÁFICA DEL Z-SCORE
+# ============================================================
+
+plt.figure(
+    figsize=(10, 6)
+)
+
+
+plt.errorbar(
+    K_values,
+    mean_zscores,
+    yerr=std_zscores,
+    marker="o",
+    capsize=4,
+    linewidth=1.5,
+    label="Z-score medio ± DE"
+)
+
+
+plt.axhline(
+    Z_THRESHOLD,
+    linestyle="--",
+    alpha=0.7,
+    label=f"Umbral z = {Z_THRESHOLD}"
+)
+
+
+plt.xlabel(
+    "Parámetro de acoplamiento K"
+)
+
+plt.ylabel(
+    "Z-score"
+)
+
+
+plt.title(
+    "Respuesta detectada en función de K"
+)
+
+
+plt.grid(
+    alpha=0.3
+)
+
+
+plt.legend()
+
+plt.tight_layout()
+
+plt.show()
+
+
+# ============================================================
+# 21. RESUMEN DE PARÁMETROS
+# ============================================================
+
+print()
+print("=" * 78)
+print("RESUMEN DE PARÁMETROS DE LA SIMULACIÓN")
+print("=" * 78)
+
+print(
+    f"{'Versión del modelo:':<35} 3.2"
+)
+
+print(
+    f"{'Frecuencia de muestreo:':<35} {fs} Hz"
+)
+
+print(
+    f"{'Duración:':<35} {duracion} s"
+)
+
+print(
+    f"{'Frecuencia EEG:':<35} {freq_eeg} Hz"
+)
+
+print(
+    f"{'Estímulo:':<35} "
+    f"{stim_inicio:.1f}–{stim_fin:.1f} s"
+)
+
+print(
+    f"{'Intensidad del estímulo:':<35} "
+    f"{stim_intensidad}"
+)
+
+print(
+    f"{'Rango de K:':<35} 0–1"
+)
+
+print(
+    f"{'Valores de K:':<35} "
+    f"{len(K_values)}"
+)
+
+print(
+    f"{'Repeticiones por K:':<35} "
+    f"{N_REPS}"
+)
+
+print(
+    f"{'Ventanas nulas:':<35} "
+    f"{NUM_NULL}"
+)
+
+print(
+    f"{'Umbral z:':<35} "
+    f"{Z_THRESHOLD}"
+)
+
+print(
+    f"{'Banda PLV:':<35} 8–12 Hz"
+)
+
+print(
+    f"{'Delay:':<35} 5–30 ms"
+)
+
+print(
+    f"{'Probabilidad:':<35} "
+    f"P = 0.1 + 0.8K"
+)
+
+
+print()
+print(
+    "El z-score se calcula comparando la amplitud absoluta "
+    "media de la ventana de respuesta con una distribución "
+    "de ventanas basales nulas de igual duración."
+)
+
+
+print()
+print(
+    "El PLV se utiliza como métrica secundaria de "
+    "sincronización de fase."
+)
+
+
+print()
+print(
+    "La simulación es un modelo computacional exploratorio "
+    "y no constituye evidencia experimental de transferencia "
+    "de información entre cerebros."
+)
+
+
+print()
+print(
+    "El parámetro K y la función de probabilidad utilizada "
+    "son supuestos definidos por el modelo y no representan "
+    "una ley física establecida."
+)
+
+
+print("=" * 78)
