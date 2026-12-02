@@ -9,7 +9,7 @@ Original file is located at
 
 # -*- coding: utf-8 -*-
 # ============================================================
-# SIMULACIÓN POTENCIAL TRANSFERIDO — VERSIÓN 4.0
+# SIMULACIÓN POTENCIAL TRANSFERIDO — VERSIÓN 5.0
 # ============================================================
 #
 # OBJETIVO
